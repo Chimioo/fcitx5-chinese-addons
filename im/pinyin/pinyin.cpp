@@ -2743,6 +2743,41 @@ bool PinyinEngine::manageLearningAction(const std::string &action,
     }
     auto &personal = ime_->personalProfile();
     bool mutated = false;
+    if (action == "set_living_peer" || action == "reset_living_peer" ||
+        action == "clear_living_peer") {
+        const bool reset = action == "reset_living_peer";
+        auto *ic = instance_->inputContextManager().lastFocusedInputContext();
+        if (!reset && (!ic || instance_->inputMethodEngine(ic) != this ||
+            !shouldLearn(ic) || !*config_.learning || !ime_->adaptiveCandidateLearning() ||
+            !personal.habits().options().enabled || !personal.habits().options().livingModel ||
+            personal.activeInputRole() == libime::InputRole::SearchQuery ||
+            personal.activeApp().empty() || arg1.size() != 1 || arg1[0] < '0' || arg1[0] > '6')) {
+            return false;
+        }
+        const int peer = reset ? 0 : arg1[0] - '0';
+        const int previous = personal.livingContext().peer;
+        const bool clear = action == "clear_living_peer";
+        if (clear && (!peer || previous != peer)) return false;
+        if (!clear && previous == peer) return true;
+        if (ic && instance_->inputMethodEngine(ic) == this) {
+            auto *state = ic->propertyFor(&factory_);
+            if (!reset && !state->context_.empty()) return false;
+            resetPredict(ic);
+            state->lastLivingCommitId_ = 0;
+            state->livingClauseWords_.clear();
+            state->context_.clearContextWords();
+            state->predictionExposure_ = {};
+            state->selectedPrediction_ = {};
+        }
+        lastCommittedOpenerEcho_.clear();
+        if (clear) {
+            personal.living().clearPeer(personal.activeApp(), peer);
+            ++dirtyPersonalCommits_;
+            return saveLearningData();
+        }
+        personal.setLivingPeer(peer);
+        return true;
+    }
     if (action == "forget_word" && !arg1.empty()) {
         ime_->forgetPersonalWord(arg1);
         ime_->model()->history().forget(arg1);
