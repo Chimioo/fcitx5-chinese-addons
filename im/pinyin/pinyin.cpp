@@ -2293,6 +2293,16 @@ void PinyinEngine::recordEditorReplacement(const std::string &before,
         return;
     }
     auto *state = ic->propertyFor(&factory_);
+    // An already-undone backspace needs no second homophone penalty, but
+    // the successful replacement still carries an explicit rewrite signal.
+    auto &profile = ime_->personalProfile();
+    const auto &options = profile.habits().options();
+    if (options.enabled && options.livingModel &&
+        profile.activeInputRole() != libime::InputRole::SearchQuery &&
+        profile.living().observeRewrite(profile.livingContext(),
+                                        state->lastLivingCommitId_, before, after)) {
+        ++dirtyPersonalCommits_;
+    }
     if (!state->lastUnlearnedWord_.empty() &&
         state->lastUnlearnedWord_ == before) {
         const uint64_t nowMs = static_cast<uint64_t>(
