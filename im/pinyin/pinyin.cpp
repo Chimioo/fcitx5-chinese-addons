@@ -2767,6 +2767,9 @@ bool PinyinEngine::manageLearningAction(const std::string &action,
         mutated = true;
     } else if (action == "set_habit_option") {
         mutated = personal.habits().setOption(arg1, arg2 == "1");
+        if (!personal.habits().options().enabled || !personal.habits().options().livingModel) {
+            personal.living().endSession();
+        }
     } else if (action == "clear_habits") {
         personal.habits().clear();
         personal.living().clearUserState();
@@ -2780,8 +2783,9 @@ bool PinyinEngine::manageLearningAction(const std::string &action,
             personal.habits().forgetOpener(personal.habitContext(), arg1);
         const bool tDismissed = personal.userTwin().dismissOpener(arg1);
         mutated = hRemoved || tDismissed;
-    } else if (action == "clear_ephemeral") {
-        personal.clearEphemeralEntities();
+    } else if (action == "clear_conversation" || action == "clear_ephemeral") {
+        personal.living().endSession();
+        if (action == "clear_ephemeral") personal.clearEphemeralEntities();
         return true;
     } else if (action == "pulse_context") {
         if (!*config_.learning || !ime_->adaptiveCandidateLearning()) {
@@ -2874,6 +2878,7 @@ bool PinyinEngine::manageLearningAction(const std::string &action,
     } else if (action == "merge_app" && !arg1.empty()) {
         mutated = personal.mergeAppProfile(arg1, arg2);
     } else if (action == "clear_app" && !arg1.empty()) {
+        if (arg1 == personal.activeApp()) personal.living().endSession();
         mutated = personal.clearAppProfile(arg1);
     } else if (action == "reset_spatial") {
         personal.resetSpatialModel();
@@ -3593,6 +3598,7 @@ void PinyinEngine::activate(const fcitx::InputMethodEntry &entry,
     pendingTapHint_.reset();
     state->context_.setSensitiveField(inputContext->capabilityFlags().testAny(
         CapabilityFlag::PasswordOrSensitive));
+    ime_->personalProfile().living().endSession();
     state->context_.setUseShuangpin(entry.uniqueName() == "shuangpin");
     state->context_.clearContextWords();
     state->livingClauseWords_.clear();
@@ -4810,7 +4816,8 @@ void PinyinEngine::setSubConfig(const std::string &path,
 
 void PinyinEngine::reset(const InputMethodEntry & /*entry*/,
                          InputContextEvent &event) {
-    // Suppress an echo only within the current editor session.
+    // Punctuation resets composition too, but only an editor reset ends the topic.
+    ime_->personalProfile().living().endSession();
     lastCommittedOpenerEcho_.clear();
     auto *inputContext = event.inputContext();
     doReset(inputContext);
