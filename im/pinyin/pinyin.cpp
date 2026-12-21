@@ -534,6 +534,13 @@ void PinyinEngine::applyHabits(
     const std::string rawBefore = surroundingBeforeCursor(ic);
     e = recallHabits(profile, context, {}, rawBefore, state->livingClauseWords_);
     libime::PinyinPrediction::blendHabitsScored(words, e, *config_.predictionSize);
+    if (*config_.learning && profile.habits().options().livingModel &&
+        !state->livingClauseWords_.empty() && profile.living().isReady()) {
+        libime::PinyinPrediction::blendContinuation(
+            words, profile.living().predictContinuation(profile.livingContext(),
+                                                        state->livingClauseWords_),
+            *config_.predictionSize);
+    }
 }
 
 PinyinState::PinyinState(PinyinEngine *engine) : context_(engine->ime()) {
@@ -2845,7 +2852,7 @@ bool PinyinEngine::manageLearningAction(const std::string &action,
         }
         if (arg2 == "1") {
             personal.habits().breakSequence();
-            personal.living().breakSequence();
+            personal.living().finishClause(personal.livingContext());
             if (instance_->inputMethodEngine(ic) == this) {
                 ic->propertyFor(&factory_)->livingClauseWords_.clear();
             }
@@ -4312,7 +4319,13 @@ bool PinyinEngine::handlePunc(KeyEvent &event,
     state->livingClauseWords_.clear();
     state->preCommitSuffix_.clear();
     ime_->personalProfile().habits().breakSequence();
-    ime_->personalProfile().living().breakSequence();
+    auto &profile = ime_->personalProfile();
+    if ((c == '.' || c == '!' || c == '?' || c == ',') && shouldLearn(inputContext) &&
+        *config_.learning && ime_->adaptiveCandidateLearning() && profile.habits().options().livingModel) {
+        profile.living().finishClause(profile.livingContext());
+    } else {
+        profile.living().breakSequence();
+    }
 
     std::string punc;
     std::string puncAfter;
