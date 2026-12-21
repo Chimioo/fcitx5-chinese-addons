@@ -35,22 +35,28 @@ class PinyinEngine;
 
 class PinyinPredictCandidateWord : public CandidateWord {
 public:
-    PinyinPredictCandidateWord(PinyinEngine *engine, std::string word);
+    PinyinPredictCandidateWord(PinyinEngine *engine, std::string word,
+                               float score = 0.0F);
 
     void select(InputContext *inputContext) const override;
+    float score() const { return score_; }
 
     PinyinEngine *engine_;
     std::string word_;
+    float score_ = 0.0F;
 };
 
 class PinyinPredictDictCandidateWord : public CandidateWord {
 public:
-    PinyinPredictDictCandidateWord(PinyinEngine *engine, std::string word);
+    PinyinPredictDictCandidateWord(PinyinEngine *engine, std::string word,
+                                   float score = 0.0F);
 
     void select(InputContext *inputContext) const override;
+    float score() const { return score_; }
 
     PinyinEngine *engine_;
     std::string word_;
+    float score_ = 0.0F;
 };
 
 class InsertableAsCustomPhraseInterface {
@@ -118,6 +124,24 @@ public:
 private:
     PinyinEngine *engine_;
     std::string customPhraseString_;
+};
+
+class PersonalAbbreviationCandidateWord : public PinyinAbstractCandidateWord {
+public:
+    enum class Source { Staging, Habit, Ephemeral };
+    PersonalAbbreviationCandidateWord(PinyinEngine *engine, size_t selectLength,
+                                      CandidateOrder order, std::string word,
+                                      std::string encodedPinyin,
+                                      Source source = Source::Staging);
+    void select(InputContext *inputContext) const override;
+    bool isEphemeral() const { return source_ == Source::Ephemeral; }
+    Source source() const { return source_; }
+    const std::string &encodedPinyin() const { return encodedPinyin_; }
+
+private:
+    PinyinEngine *engine_;
+    std::string encodedPinyin_;
+    Source source_;
 };
 
 class PinyinPunctuationCandidateWord : public CandidateWord {
@@ -267,6 +291,8 @@ private:
     static bool isPinyinCandidate(const CandidateWord &candidate) {
         return dynamic_cast<const PinyinCandidateWord *>(&candidate);
     }
+
+    bool isForgettableCandidate(const CandidateWord &candidate) const;
 
     static bool canBeInsertedAsCustomPhrase(const CandidateWord &candidate) {
         if (const auto *insertable =

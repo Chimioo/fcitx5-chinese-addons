@@ -136,10 +136,13 @@ bool isSinglePinyin(const libime::PinyinContext &context, size_t idx) {
 } // namespace
 
 PinyinPredictCandidateWord::PinyinPredictCandidateWord(PinyinEngine *engine,
-                                                       std::string word)
-    : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)) {}
+                                                       std::string word,
+                                                       float score)
+    : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)),
+      score_(score) {}
 
 void PinyinPredictCandidateWord::select(InputContext *inputContext) const {
+    engine_->onPredictSelected(inputContext, word_, false);
     inputContext->commitString(word_);
     auto *state = inputContext->propertyFor(&engine_->factory());
     if (!state->predictWords_) {
@@ -158,10 +161,12 @@ void PinyinPredictCandidateWord::select(InputContext *inputContext) const {
 }
 
 PinyinPredictDictCandidateWord::PinyinPredictDictCandidateWord(
-    PinyinEngine *engine, std::string word)
-    : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)) {}
+    PinyinEngine *engine, std::string word, float score)
+    : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)),
+      score_(score) {}
 
 void PinyinPredictDictCandidateWord::select(InputContext *inputContext) const {
+    engine_->onPredictSelected(inputContext, word_, true);
     inputContext->commitString(word_);
     auto *state = inputContext->propertyFor(&engine_->factory());
     if (!state->predictWords_) {
@@ -215,6 +220,21 @@ void CustomPhraseCandidateWord::select(InputContext *inputContext) const {
     auto *state = inputContext->propertyFor(&engine_->factory());
     auto &context = state->context_;
     context.selectCustom(selectLength_, text().toString());
+    engine_->updateUI(inputContext);
+}
+
+PersonalAbbreviationCandidateWord::PersonalAbbreviationCandidateWord(
+    PinyinEngine *engine, size_t selectLength, CandidateOrder order,
+    std::string word, std::string encodedPinyin, Source source)
+    : PinyinAbstractCandidateWord(selectLength, order), engine_(engine),
+      encodedPinyin_(std::move(encodedPinyin)), source_(source) {
+    setText(Text(std::move(word)));
+}
+
+void PersonalAbbreviationCandidateWord::select(InputContext *inputContext) const {
+    auto *state = inputContext->propertyFor(&engine_->factory());
+    state->context_.selectPersonalPhrase(selectLength_, text().toString(),
+                                         encodedPinyin_, source_ == Source::Habit);
     engine_->updateUI(inputContext);
 }
 
@@ -295,6 +315,7 @@ SpellCandidateWord::SpellCandidateWord(PinyinEngine *engine, std::string word,
 void SpellCandidateWord::select(InputContext *inputContext) const {
     auto *state = inputContext->propertyFor(&engine_->factory());
     auto &context = state->context_;
+    // The complete selection is learned once in PinyinContext::learn().
     context.selectCustom(selectLength_, word_);
     engine_->updateUI(inputContext);
 }
@@ -327,8 +348,7 @@ std::string PinyinCandidateWord::customPhraseString() const {
     if (idx_ >= context.candidatesToCursor().size()) {
         return "";
     }
-    const auto candidatePyLength =
-        context.candidatesToCursor()[idx_].sentence().back()->to()->index();
+    const auto candidatePyLength = context.candidateSelectLength(idx_);
     const auto selectedLength = state->context_.selectedLength();
     const auto currentSearch = (state->context_.cursor() == selectedLength)
                                    ? state->context_.size()
@@ -404,16 +424,37 @@ PinyinActionableCandidateList::PinyinActionableCandidateList(
     PinyinEngine *engine, InputContext *inputContext)
     : engine_(engine), inputContext_(inputContext) {}
 
+bool PinyinActionableCandidateList::isForgettableCandidate(
+    const CandidateWord &candidate) const {
+    if (dynamic_cast<const PinyinCandidateWord *>(&candidate) ||
+        dynamic_cast<const PinyinPredictCandidateWord *>(&candidate) ||
+        dynamic_cast<const PinyinPredictDictCandidateWord *>(&candidate) ||
+        dynamic_cast<const PersonalAbbreviationCandidateWord *>(&candidate)) {
+        return true;
+    }
+    if (dynamic_cast<const SpellCandidateWord *>(&candidate) && engine_ &&
+        engine_->ime()) {
+        const std::string text = candidate.text().toString();
+        if (!text.empty()) {
+            const auto &profile = engine_->ime()->personalProfile();
+            if (profile.preferredMixedCase(text) == text) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool PinyinActionableCandidateList::hasAction(
     const CandidateWord &candidate) const {
-    return isPinyinCandidate(candidate) ||
+    return isForgettableCandidate(candidate) ||
            canBeInsertedAsCustomPhrase(candidate);
 }
 
 std::vector<CandidateAction> PinyinActionableCandidateList::candidateActions(
     const CandidateWord &candidate) const {
     std::vector<CandidateAction> result;
-    if (isPinyinCandidate(candidate)) {
+    if (isForgettableCandidate(candidate)) {
         CandidateAction action;
         action.setId(PINYIN_FORGET);
         action.setText(_("Forget candidate"));
@@ -448,6 +489,9 @@ void PinyinActionableCandidateList::triggerAction(
                 dynamic_cast<const PinyinCandidateWord *>(&candidate)) {
             engine_->forgetCandidate(inputContext_,
                                      pinyinCandidate->candidateIndex());
+        } else if (isForgettableCandidate(candidate)) {
+            engine_->forgetWordByText(inputContext_,
+                                      candidate.text().toString());
         }
     } break;
     case PINYIN_CUSTOMPHRASE: {

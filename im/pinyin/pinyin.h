@@ -40,8 +40,10 @@
 #include <future>
 #include <libime/core/historybigram.h>
 #include <libime/pinyin/pinyincontext.h>
+#include <libime/pinyin/pinyinhabits.h>
 #include <libime/pinyin/pinyinime.h>
 #include <libime/pinyin/pinyinprediction.h>
+#include <libime/pinyin/pinyintap.h>
 #include <list>
 #include <memory>
 #include <optional>
@@ -50,6 +52,44 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, setNextTapHint,
+                             void(const libime::PinyinTapHint &));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, notifyCommittedDeleted, void(int));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, setActiveAppPackage,
+                             void(const std::string &));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, setInputRole, void(int));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, setTouchPosture, void(int));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, setTapToRevertEnabled, void(bool));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, primeEphemeralEntities,
+                             void(const std::vector<std::string> &, float,
+                                  int));
+FCITX_ADDON_DECLARE_FUNCTION(
+    PinyinEngine, consumeLearningSyncEvents,
+    std::tuple<bool, bool, std::vector<std::string>>());
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, getLearningDashboardJson,
+                             std::string());
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, manageLearningAction,
+                             bool(const std::string &, const std::string &,
+                                  const std::string &, float));
+FCITX_ADDON_DECLARE_FUNCTION(
+    PinyinEngine, queryRerankMeta,
+    std::tuple<bool, std::string, std::vector<float>, std::vector<float>,
+               std::vector<int>, std::vector<int>, std::vector<int>,
+               std::string, int, float, bool>(fcitx::InputContext *, int));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, applyDisplayRerankSnapshot,
+                             void(fcitx::InputContext *,
+                                  const std::vector<int> &,
+                                  const std::string &, int, bool));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, recordEditorReplacement,
+                             void(const std::string &, const std::string &,
+                                  const std::string &));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, getZeroPrefixOpeners,
+                             std::vector<std::string>(int));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, acceptZeroPrefixOpener,
+                             void(const std::string &));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, savePersonalIfDirty,
+                             bool(int, int));
 
 namespace fcitx {
 
@@ -405,6 +445,22 @@ public:
     int keyReleased_ = -1;
     int keyReleasedIndex_ = -2;
     uint64_t lastKeyPressedTime_ = 0;
+
+    libime::PinyinContext::LastLearnRecord lastCommitRecord_;
+    libime::PinyinHabitMemory::Exposure predictionExposure_, shortcutExposure_;
+    uint64_t lastHabitCommit_ = 0;
+    uint64_t lastLivingCommitId_ = 0;
+    std::vector<std::string> livingClauseWords_;
+    std::string preCommitSuffix_;
+    struct SelectedPrediction {
+        std::string word;
+        libime::PinyinHabitMemory::Context scope;
+    } selectedPrediction_;
+    bool awaitingPostCommitBackspace_ = false;
+    uint64_t lastCommitEpochMs_ = 0;
+    uint64_t lastTypeEpochMs_ = 0;
+    std::string lastUnlearnedWord_;
+    uint64_t lastUnlearnedEpochMs_ = 0;
 };
 
 class PinyinEngine final : public InputMethodEngineV3,
@@ -445,7 +501,7 @@ public:
     libime::PinyinIME *ime() { return ime_.get(); }
     const auto &config() const { return config_; }
 
-    void initPredict(InputContext *inputContext);
+    bool initPredict(InputContext *inputContext);
     void updatePredict(InputContext *inputContext);
 
     void updateUI(InputContext *inputContext);
@@ -453,10 +509,60 @@ public:
 
     void resetForgetCandidate(InputContext *inputContext) const;
     void forgetCandidate(InputContext *inputContext, size_t index);
+    void forgetWordByText(InputContext *inputContext, const std::string &word);
     void pinCustomPhrase(InputContext *inputContext,
                          const std::string &customPhrase);
     void deleteCustomPhrase(InputContext *inputContext,
                             const std::string &customPhrase);
+
+    void setNextTapHint(const libime::PinyinTapHint &hint);
+    void notifyCommittedDeleted(int deletedCount);
+    void setActiveAppPackage(const std::string &pkgName);
+    void setInputRole(int role);
+    void setTouchPosture(int posture);
+    void setTapToRevertEnabled(bool enabled) { tapToRevertEnabled_ = enabled; }
+    void primeEphemeralEntities(const std::vector<std::string> &words,
+                                float boost, int ttlSec);
+    void recordEditorReplacement(const std::string &before,
+                                 const std::string &after,
+                                 const std::string &pinyin);
+    std::vector<std::string> getZeroPrefixOpeners(int maxResults);
+    void acceptZeroPrefixOpener(const std::string &word);
+    bool savePersonalIfDirty(int minIntervalSec, int minCommits);
+    std::tuple<bool, bool, std::vector<std::string>>
+    consumeLearningSyncEvents();
+    void onPredictSelected(InputContext *ic, const std::string &word,
+                           bool isDictSuffix = false);
+    std::string getLearningDashboardJson();
+    bool manageLearningAction(const std::string &action,
+                              const std::string &arg1, const std::string &arg2,
+                              float floatVal);
+    std::tuple<bool, std::string, std::vector<float>, std::vector<float>,
+               std::vector<int>, std::vector<int>, std::vector<int>,
+               std::string, int, float, bool>
+    queryRerankMeta(InputContext *ic, int limit);
+    void applyDisplayRerankSnapshot(InputContext *ic,
+                                    const std::vector<int> &displayToCandIdx,
+                                    const std::string &displayedTopWord,
+                                    int displayedTopCandIdx,
+                                    bool rerankChangedTop);
+
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, setNextTapHint);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, notifyCommittedDeleted);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, setActiveAppPackage);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, setInputRole);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, setTouchPosture);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, setTapToRevertEnabled);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, primeEphemeralEntities);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, recordEditorReplacement);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, getZeroPrefixOpeners);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, acceptZeroPrefixOpener);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, savePersonalIfDirty);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, consumeLearningSyncEvents);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, getLearningDashboardJson);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, manageLearningAction);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, queryRerankMeta);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, applyDisplayRerankSnapshot);
 
     FCITX_ADDON_DEPENDENCY_LOADER(cloudpinyin, instance_->addonManager());
     FCITX_ADDON_DEPENDENCY_LOADER(pinyinhelper, instance_->addonManager());
@@ -464,7 +570,12 @@ public:
     const auto &selectionKeys() const { return selectionKeys_; }
 
 private:
+    bool saveLearningData();
     bool shouldLearn(const InputContext *inputContext) const;
+    void applyHabits(InputContext *ic, PinyinState *state,
+                     const std::vector<libime::HistoryBigram::WordWithCode> &context,
+                     libime::PinyinPrediction::ScoredCandidates &words);
+    void undoHabit(PinyinState *state);
 
     void cloudPinyinSelected(InputContext *inputContext,
                              const std::string &selected,
@@ -488,6 +599,12 @@ private:
                                      std::string_view key);
 
     void populateConfig();
+
+    void rebuildContextWordsFromSurrounding(InputContext *inputContext,
+                                            PinyinState *state) const;
+    bool handlePostCommitUnlearn(InputContext *inputContext,
+                                 PinyinState *state);
+    bool tryTapToRevert(InputContext *inputContext, PinyinState *state);
 
     void updateForgetCandidate(InputContext *inputContext);
 
@@ -516,7 +633,15 @@ private:
     PinyinEngineConfig config_;
     PinyinEngineConfig pyConfig_;
     std::unique_ptr<libime::PinyinIME> ime_;
+    bool tapToRevertEnabled_ = true;
+    bool pendingClearAllLearning_ = false;
+    bool pendingRevertedCommit_ = false;
+    std::vector<std::string> pendingForgottenWords_;
+    std::string lastCommittedOpenerEcho_;
+    int dirtyPersonalCommits_ = 0;
+    uint64_t lastPersonalSaveSec_ = 0;
     std::vector<std::regex> quickphraseTriggerRegex_;
+    bool quickphraseTriggerNeedsNonAlpha_ = false;
     KeyList selectionKeys_;
     KeyList numpadSelectionKeys_;
     FactoryFor<PinyinState> factory_;
@@ -525,6 +650,8 @@ private:
     std::unique_ptr<EventSource> deferEvent_;
     std::unique_ptr<EventSource> deferredPreload_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> event_;
+    std::unique_ptr<HandlerTableEntry<EventHandler>> surroundingEvent_;
+    mutable std::optional<libime::PinyinTapHint> pendingTapHint_;
     CustomPhraseDict customPhrase_;
     SymbolDict symbols_;
     WorkerThread worker_;
