@@ -95,12 +95,6 @@
 
 namespace fcitx {
 
-namespace {
-FCITX_DEFINE_LOG_CATEGORY(pinyinLearning, "pinyin");
-#define PINYIN_DEBUG() FCITX_LOGC(pinyinLearning, Debug)
-#define PINYIN_ERROR() FCITX_LOGC(pinyinLearning, Error)
-} // namespace
-
 namespace learning_internal {
 
 float staticCandidateSelfInfo(const libime::LanguageModel *lm,
