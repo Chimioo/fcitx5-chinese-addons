@@ -7,7 +7,14 @@ set(PINYIN_SOURCES
     pinyinenginefactory.cpp
 )
 
+if(MIO_ENABLE_SMART_LEARNING)
+    list(APPEND PINYIN_SOURCES pinyin_learning.cpp)
+endif()
+
 add_fcitx5_addon(pinyin ${PINYIN_SOURCES})
+if(MIO_ENABLE_SMART_LEARNING)
+    target_compile_definitions(pinyin PRIVATE MIO_ENABLE_SMART_LEARNING)
+endif()
 target_link_libraries(pinyin Fcitx5::Core Fcitx5::Config LibIME::Pinyin Fcitx5::Module::Punctuation Fcitx5::Module::QuickPhrase Fcitx5::Module::Notifications Fcitx5::Module::Spell Fcitx5::Module::PinyinHelper Pthread::Pthread)
 
 if (TARGET Fcitx5::Module::LuaAddonLoader)

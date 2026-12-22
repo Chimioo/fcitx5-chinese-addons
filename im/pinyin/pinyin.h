@@ -40,10 +40,14 @@
 #include <future>
 #include <libime/core/historybigram.h>
 #include <libime/pinyin/pinyincontext.h>
+#ifdef MIO_ENABLE_SMART_LEARNING
 #include <libime/pinyin/pinyinhabits.h>
+#endif
 #include <libime/pinyin/pinyinime.h>
 #include <libime/pinyin/pinyinprediction.h>
+#ifdef MIO_ENABLE_SMART_LEARNING
 #include <libime/pinyin/pinyintap.h>
+#endif
 #include <list>
 #include <memory>
 #include <optional>
@@ -53,6 +57,7 @@
 #include <utility>
 #include <vector>
 
+#ifdef MIO_ENABLE_SMART_LEARNING
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, setNextTapHint,
                              void(const libime::PinyinTapHint &));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, notifyCommittedDeleted, void(int));
@@ -91,6 +96,7 @@ FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, acceptZeroPrefixOpener,
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, savePersonalIfDirty,
                              bool(int, int));
 
+#endif
 namespace fcitx {
 
 template <typename Base = NoAnnotation>
@@ -161,11 +167,23 @@ FCITX_CONFIG_ENUM_NAME_WITH_I18N(
 enum class CorrectionLayout {
     None,
     Qwerty,
+#ifdef MIO_ENABLE_SMART_LEARNING
     SmartQwerty,
+#endif
 };
 
+#ifdef MIO_ENABLE_SMART_LEARNING
 FCITX_CONFIG_ENUM_NAME_WITH_I18N(CorrectionLayout, N_("None"), N_("QWERTY"),
                                  N_("Smart QWERTY"))
+#else
+FCITX_CONFIG_ENUM_NAME_WITH_I18N(CorrectionLayout, N_("None"), N_("QWERTY"))
+#endif
+
+#ifdef MIO_ENABLE_SMART_LEARNING
+#define MIO_DEFAULT_CORRECTION_LAYOUT CorrectionLayout::SmartQwerty
+#else
+#define MIO_DEFAULT_CORRECTION_LAYOUT CorrectionLayout::Qwerty
+#endif
 
 FCITX_CONFIGURATION(
     FuzzyConfig, Option<bool> ue{this, "VE_UE", _("ue -> ve"), true};
@@ -197,8 +215,23 @@ FCITX_CONFIGURATION(
     Option<bool> z{this, "Z_ZH", _("z <-> zh"), false};
     OptionWithAnnotation<CorrectionLayout, CorrectionLayoutI18NAnnotation>
         correction{this, "Correction", _("Correction Layout"),
-                   (isAndroid() || isIOS()) ? CorrectionLayout::SmartQwerty
+                   (isAndroid() || isIOS()) ? MIO_DEFAULT_CORRECTION_LAYOUT
                                             : CorrectionLayout::None};)
+
+#ifdef MIO_ENABLE_SMART_LEARNING
+#define MIO_ADAPTIVE_LEARNING_OPTIONS                                          \
+    Option<bool> adaptiveCorrectionLearning{                                   \
+        this, "AdaptiveCorrectionLearning",                                    \
+        _("Learn personalized correction preferences"), true};                 \
+    Option<bool> adaptiveCandidateLearning{                                    \
+        this, "AdaptiveCandidateLearning",                                     \
+        _("Boost personalized candidate preferences"), true};                  \
+    Option<bool> adaptiveBackspaceLearning{                                    \
+        this, "AdaptiveBackspaceLearning",                                     \
+        _("Learn typo corrections after backspace"), true};
+#else
+#define MIO_ADAPTIVE_LEARNING_OPTIONS
+#endif
 
 FCITX_CONFIGURATION(
     PinyinEngineConfig,
@@ -277,15 +310,7 @@ FCITX_CONFIGURATION(
                                   _("Action when switching input method"),
                                   SwitchInputMethodBehavior::CommitPreedit};
     Option<bool> learning{this, "Learning", _("Learning"), true};
-    Option<bool> adaptiveCorrectionLearning{
-        this, "AdaptiveCorrectionLearning",
-        _("Learn personalized correction preferences"), true};
-    Option<bool> adaptiveCandidateLearning{
-        this, "AdaptiveCandidateLearning",
-        _("Boost personalized candidate preferences"), true};
-    Option<bool> adaptiveBackspaceLearning{
-        this, "AdaptiveBackspaceLearning",
-        _("Learn typo corrections after backspace"), true};
+    MIO_ADAPTIVE_LEARNING_OPTIONS
     KeyListOption forgetWord{this,
                              "ForgetWord",
                              _("Forget word"),
@@ -445,6 +470,7 @@ public:
     int keyReleased_ = -1;
     int keyReleasedIndex_ = -2;
     uint64_t lastKeyPressedTime_ = 0;
+#ifdef MIO_ENABLE_SMART_LEARNING
 
     libime::PinyinContext::LastLearnRecord lastCommitRecord_;
     libime::PinyinHabitMemory::Exposure predictionExposure_, shortcutExposure_;
@@ -461,6 +487,7 @@ public:
     uint64_t lastTypeEpochMs_ = 0;
     std::string lastUnlearnedWord_;
     uint64_t lastUnlearnedEpochMs_ = 0;
+#endif
 };
 
 class PinyinEngine final : public InputMethodEngineV3,
@@ -501,7 +528,11 @@ public:
     libime::PinyinIME *ime() { return ime_.get(); }
     const auto &config() const { return config_; }
 
+#ifdef MIO_ENABLE_SMART_LEARNING
     bool initPredict(InputContext *inputContext);
+#else
+    void initPredict(InputContext *inputContext);
+#endif
     void updatePredict(InputContext *inputContext);
 
     void updateUI(InputContext *inputContext);
@@ -509,12 +540,15 @@ public:
 
     void resetForgetCandidate(InputContext *inputContext) const;
     void forgetCandidate(InputContext *inputContext, size_t index);
+#ifdef MIO_ENABLE_SMART_LEARNING
     void forgetWordByText(InputContext *inputContext, const std::string &word);
+#endif
     void pinCustomPhrase(InputContext *inputContext,
                          const std::string &customPhrase);
     void deleteCustomPhrase(InputContext *inputContext,
                             const std::string &customPhrase);
 
+#ifdef MIO_ENABLE_SMART_LEARNING
     void setNextTapHint(const libime::PinyinTapHint &hint);
     void notifyCommittedDeleted(int deletedCount);
     void setActiveAppPackage(const std::string &pkgName);
@@ -564,18 +598,23 @@ public:
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, queryRerankMeta);
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, applyDisplayRerankSnapshot);
 
+#endif
     FCITX_ADDON_DEPENDENCY_LOADER(cloudpinyin, instance_->addonManager());
     FCITX_ADDON_DEPENDENCY_LOADER(pinyinhelper, instance_->addonManager());
 
     const auto &selectionKeys() const { return selectionKeys_; }
 
 private:
+#ifdef MIO_ENABLE_SMART_LEARNING
     bool saveLearningData();
+#endif
     bool shouldLearn(const InputContext *inputContext) const;
+#ifdef MIO_ENABLE_SMART_LEARNING
     void applyHabits(InputContext *ic, PinyinState *state,
                      const std::vector<libime::HistoryBigram::WordWithCode> &context,
                      libime::PinyinPrediction::ScoredCandidates &words);
     void undoHabit(PinyinState *state);
+#endif
 
     void cloudPinyinSelected(InputContext *inputContext,
                              const std::string &selected,
@@ -600,12 +639,14 @@ private:
 
     void populateConfig();
 
+#ifdef MIO_ENABLE_SMART_LEARNING
     void rebuildContextWordsFromSurrounding(InputContext *inputContext,
                                             PinyinState *state) const;
     bool handlePostCommitUnlearn(InputContext *inputContext,
                                  PinyinState *state);
     bool tryTapToRevert(InputContext *inputContext, PinyinState *state);
 
+#endif
     void updateForgetCandidate(InputContext *inputContext);
 
     void updatePreedit(InputContext *inputContext) const;
@@ -633,6 +674,7 @@ private:
     PinyinEngineConfig config_;
     PinyinEngineConfig pyConfig_;
     std::unique_ptr<libime::PinyinIME> ime_;
+#ifdef MIO_ENABLE_SMART_LEARNING
     bool tapToRevertEnabled_ = true;
     bool pendingClearAllLearning_ = false;
     bool pendingRevertedCommit_ = false;
@@ -640,8 +682,11 @@ private:
     std::string lastCommittedOpenerEcho_;
     int dirtyPersonalCommits_ = 0;
     uint64_t lastPersonalSaveSec_ = 0;
+#endif
     std::vector<std::regex> quickphraseTriggerRegex_;
+#ifdef MIO_ENABLE_SMART_LEARNING
     bool quickphraseTriggerNeedsNonAlpha_ = false;
+#endif
     KeyList selectionKeys_;
     KeyList numpadSelectionKeys_;
     FactoryFor<PinyinState> factory_;
@@ -650,8 +695,10 @@ private:
     std::unique_ptr<EventSource> deferEvent_;
     std::unique_ptr<EventSource> deferredPreload_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> event_;
+#ifdef MIO_ENABLE_SMART_LEARNING
     std::unique_ptr<HandlerTableEntry<EventHandler>> surroundingEvent_;
     mutable std::optional<libime::PinyinTapHint> pendingTapHint_;
+#endif
     CustomPhraseDict customPhrase_;
     SymbolDict symbols_;
     WorkerThread worker_;

@@ -136,13 +136,20 @@ bool isSinglePinyin(const libime::PinyinContext &context, size_t idx) {
 } // namespace
 
 PinyinPredictCandidateWord::PinyinPredictCandidateWord(PinyinEngine *engine,
+#ifdef MIO_ENABLE_SMART_LEARNING
                                                        std::string word,
                                                        float score)
     : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)),
       score_(score) {}
+#else
+                                                       std::string word)
+    : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)) {}
+#endif
 
 void PinyinPredictCandidateWord::select(InputContext *inputContext) const {
+#ifdef MIO_ENABLE_SMART_LEARNING
     engine_->onPredictSelected(inputContext, word_, false);
+#endif
     inputContext->commitString(word_);
     auto *state = inputContext->propertyFor(&engine_->factory());
     if (!state->predictWords_) {
@@ -161,12 +168,19 @@ void PinyinPredictCandidateWord::select(InputContext *inputContext) const {
 }
 
 PinyinPredictDictCandidateWord::PinyinPredictDictCandidateWord(
+#ifdef MIO_ENABLE_SMART_LEARNING
     PinyinEngine *engine, std::string word, float score)
     : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)),
       score_(score) {}
+#else
+    PinyinEngine *engine, std::string word)
+    : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)) {}
+#endif
 
 void PinyinPredictDictCandidateWord::select(InputContext *inputContext) const {
+#ifdef MIO_ENABLE_SMART_LEARNING
     engine_->onPredictSelected(inputContext, word_, true);
+#endif
     inputContext->commitString(word_);
     auto *state = inputContext->propertyFor(&engine_->factory());
     if (!state->predictWords_) {
@@ -223,6 +237,7 @@ void CustomPhraseCandidateWord::select(InputContext *inputContext) const {
     engine_->updateUI(inputContext);
 }
 
+#ifdef MIO_ENABLE_SMART_LEARNING
 PersonalAbbreviationCandidateWord::PersonalAbbreviationCandidateWord(
     PinyinEngine *engine, size_t selectLength, CandidateOrder order,
     std::string word, std::string encodedPinyin, Source source)
@@ -238,6 +253,7 @@ void PersonalAbbreviationCandidateWord::select(InputContext *inputContext) const
     engine_->updateUI(inputContext);
 }
 
+#endif
 PinyinPunctuationCandidateWord::PinyinPunctuationCandidateWord(
     const PinyinEngine *engine, std::string word, bool isHalf)
     : engine_(engine), word_(std::move(word)) {
@@ -315,7 +331,9 @@ SpellCandidateWord::SpellCandidateWord(PinyinEngine *engine, std::string word,
 void SpellCandidateWord::select(InputContext *inputContext) const {
     auto *state = inputContext->propertyFor(&engine_->factory());
     auto &context = state->context_;
+#ifdef MIO_ENABLE_SMART_LEARNING
     // The complete selection is learned once in PinyinContext::learn().
+#endif
     context.selectCustom(selectLength_, word_);
     engine_->updateUI(inputContext);
 }
@@ -348,7 +366,12 @@ std::string PinyinCandidateWord::customPhraseString() const {
     if (idx_ >= context.candidatesToCursor().size()) {
         return "";
     }
+#ifdef MIO_ENABLE_SMART_LEARNING
     const auto candidatePyLength = context.candidateSelectLength(idx_);
+#else
+    const auto candidatePyLength =
+        context.candidatesToCursor()[idx_].sentence().back()->to()->index();
+#endif
     const auto selectedLength = state->context_.selectedLength();
     const auto currentSearch = (state->context_.cursor() == selectedLength)
                                    ? state->context_.size()
@@ -424,6 +447,7 @@ PinyinActionableCandidateList::PinyinActionableCandidateList(
     PinyinEngine *engine, InputContext *inputContext)
     : engine_(engine), inputContext_(inputContext) {}
 
+#ifdef MIO_ENABLE_SMART_LEARNING
 bool PinyinActionableCandidateList::isForgettableCandidate(
     const CandidateWord &candidate) const {
     if (dynamic_cast<const PinyinCandidateWord *>(&candidate) ||
@@ -445,16 +469,25 @@ bool PinyinActionableCandidateList::isForgettableCandidate(
     return false;
 }
 
+#endif
 bool PinyinActionableCandidateList::hasAction(
     const CandidateWord &candidate) const {
+#ifdef MIO_ENABLE_SMART_LEARNING
     return isForgettableCandidate(candidate) ||
+#else
+    return isPinyinCandidate(candidate) ||
+#endif
            canBeInsertedAsCustomPhrase(candidate);
 }
 
 std::vector<CandidateAction> PinyinActionableCandidateList::candidateActions(
     const CandidateWord &candidate) const {
     std::vector<CandidateAction> result;
+#ifdef MIO_ENABLE_SMART_LEARNING
     if (isForgettableCandidate(candidate)) {
+#else
+    if (isPinyinCandidate(candidate)) {
+#endif
         CandidateAction action;
         action.setId(PINYIN_FORGET);
         action.setText(_("Forget candidate"));
@@ -489,9 +522,11 @@ void PinyinActionableCandidateList::triggerAction(
                 dynamic_cast<const PinyinCandidateWord *>(&candidate)) {
             engine_->forgetCandidate(inputContext_,
                                      pinyinCandidate->candidateIndex());
+#ifdef MIO_ENABLE_SMART_LEARNING
         } else if (isForgettableCandidate(candidate)) {
             engine_->forgetWordByText(inputContext_,
                                       candidate.text().toString());
+#endif
         }
     } break;
     case PINYIN_CUSTOMPHRASE: {

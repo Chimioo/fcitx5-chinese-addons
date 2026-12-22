@@ -36,6 +36,7 @@ option(ENABLE_BROWSER "Enable built-in browser." On)
 option(ENABLE_CLOUDPINYIN "Build cloud pinyin addon" On)
 option(ENABLE_DATA "Build data" On)
 option(ENABLE_TOOLS "Build tools" On)
+option(MIO_ENABLE_SMART_LEARNING "Enable SmartQwerty and Smart Learning" On)
 
 if (ENABLE_OPENCC)
     find_package(OpenCC 1.0.1 REQUIRED)

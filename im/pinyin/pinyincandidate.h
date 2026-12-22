@@ -35,28 +35,44 @@ class PinyinEngine;
 
 class PinyinPredictCandidateWord : public CandidateWord {
 public:
+#ifdef MIO_ENABLE_SMART_LEARNING
     PinyinPredictCandidateWord(PinyinEngine *engine, std::string word,
                                float score = 0.0F);
+#else
+    PinyinPredictCandidateWord(PinyinEngine *engine, std::string word);
+#endif
 
     void select(InputContext *inputContext) const override;
+#ifdef MIO_ENABLE_SMART_LEARNING
     float score() const { return score_; }
+#endif
 
     PinyinEngine *engine_;
     std::string word_;
+#ifdef MIO_ENABLE_SMART_LEARNING
     float score_ = 0.0F;
+#endif
 };
 
 class PinyinPredictDictCandidateWord : public CandidateWord {
 public:
+#ifdef MIO_ENABLE_SMART_LEARNING
     PinyinPredictDictCandidateWord(PinyinEngine *engine, std::string word,
                                    float score = 0.0F);
+#else
+    PinyinPredictDictCandidateWord(PinyinEngine *engine, std::string word);
+#endif
 
     void select(InputContext *inputContext) const override;
+#ifdef MIO_ENABLE_SMART_LEARNING
     float score() const { return score_; }
+#endif
 
     PinyinEngine *engine_;
     std::string word_;
+#ifdef MIO_ENABLE_SMART_LEARNING
     float score_ = 0.0F;
+#endif
 };
 
 class InsertableAsCustomPhraseInterface {
@@ -126,6 +142,7 @@ private:
     std::string customPhraseString_;
 };
 
+#ifdef MIO_ENABLE_SMART_LEARNING
 class PersonalAbbreviationCandidateWord : public PinyinAbstractCandidateWord {
 public:
     enum class Source { Staging, Habit, Ephemeral };
@@ -144,6 +161,7 @@ private:
     Source source_;
 };
 
+#endif
 class PinyinPunctuationCandidateWord : public CandidateWord {
 public:
     PinyinPunctuationCandidateWord(const PinyinEngine *engine, std::string word,
@@ -292,8 +310,10 @@ private:
         return dynamic_cast<const PinyinCandidateWord *>(&candidate);
     }
 
+#ifdef MIO_ENABLE_SMART_LEARNING
     bool isForgettableCandidate(const CandidateWord &candidate) const;
 
+#endif
     static bool canBeInsertedAsCustomPhrase(const CandidateWord &candidate) {
         if (const auto *insertable =
                 dynamic_cast<const InsertableAsCustomPhraseInterface *>(
