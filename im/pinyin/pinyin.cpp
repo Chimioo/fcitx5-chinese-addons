@@ -839,9 +839,9 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
             state->lastCommitEpochMs_ = 0;
         }
         if (shouldLearn(inputContext) && !sentence.empty()) {
-            lastCommittedOpenerEcho_ = sentence;
+            recordOpenerEcho(sentence);
         } else {
-            lastCommittedOpenerEcho_.clear();
+            recentOpenerEchoes_.clear();
 #endif
         }
         inputContext->commitString(sentence);
@@ -3400,7 +3400,7 @@ void PinyinEngine::setSubConfig(const std::string &path,
         ime_->model()->history().clear();
 #ifdef MIO_ENABLE_SMART_LEARNING
         ime_->clearPersonalProfile();
-        lastCommittedOpenerEcho_.clear();
+        recentOpenerEchoes_.clear();
         pendingClearAllLearning_ = true;
         saveLearningData();
 #endif
@@ -3414,7 +3414,7 @@ void PinyinEngine::reset(const InputMethodEntry & /*entry*/,
 #ifdef MIO_ENABLE_SMART_LEARNING
     // Punctuation resets composition too, but only an editor reset ends the topic.
     ime_->personalProfile().living().endSession();
-    lastCommittedOpenerEcho_.clear();
+    recentOpenerEchoes_.clear();
 #endif
     auto *inputContext = event.inputContext();
     doReset(inputContext);

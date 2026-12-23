@@ -343,8 +343,36 @@ void PinyinEngine::setNextTapHint(const libime::PinyinTapHint &hint) {
     pendingTapHint_ = hint;
 }
 
+void PinyinEngine::recordOpenerEcho(std::string_view text) {
+    if (text.empty()) {
+        return;
+    }
+    std::erase_if(recentOpenerEchoes_,
+                  [text](const std::string &w) { return w == text; });
+    recentOpenerEchoes_.emplace_back(text);
+    constexpr size_t kMaxOpenerEchoHistory = 4;
+    while (recentOpenerEchoes_.size() > kMaxOpenerEchoHistory) {
+        recentOpenerEchoes_.pop_front();
+    }
+}
+
+bool PinyinEngine::isOpenerEcho(std::string_view word) const {
+    if (word.empty() || libime::PinyinPrediction::isInvalidTarget(word)) {
+        return true;
+    }
+    for (const auto &recent : recentOpenerEchoes_) {
+        if (recent == word) {
+            return true;
+        }
+        if (recent.size() > word.size() && recent.ends_with(word)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void PinyinEngine::resetPredictionSession(InputContext *ic) {
-    lastCommittedOpenerEcho_.clear();
+    recentOpenerEchoes_.clear();
     if (!ic || instance_->inputMethodEngine(ic) != this) return;
     auto *state = ic->propertyFor(&factory_);
     resetPredict(ic);
@@ -376,7 +404,7 @@ void PinyinEngine::setInputRole(int role) {
     }
     auto &personal = ime_->personalProfile();
     if (personal.activeInputRole() != static_cast<libime::InputRole>(role))
-        lastCommittedOpenerEcho_.clear();
+        recentOpenerEchoes_.clear();
     personal.setActiveInputRole(static_cast<libime::InputRole>(role));
     auto *ic = instance_->inputContextManager().lastFocusedInputContext();
     if (!ic) {
@@ -625,12 +653,11 @@ std::vector<std::string> PinyinEngine::getZeroPrefixOpeners(int maxResults) {
     const auto cap = static_cast<size_t>(std::min(maxResults, 10));
     auto suggestions = personal.habits().openers(
         personal.habitContext(), std::min<size_t>(cap * 2 + 2, 16));
-    // Suppress immediate echo of the just-committed utterance so SmartOpeners
-    // always proposes a fresh next-turn opener rather than repeating what was
-    // just sent.
-    if (!lastCommittedOpenerEcho_.empty()) {
+    // Suppress immediate echo and suffix-overlap of recently committed
+    // utterances so SmartOpeners proposes fresh next-turn openers.
+    if (!recentOpenerEchoes_.empty()) {
         std::erase_if(suggestions, [&](const Habit::Suggestion &s) {
-            return s.word == lastCommittedOpenerEcho_;
+            return isOpenerEcho(s.word);
         });
     }
     // Re-rank zero-prefix openers with Mio-HBT 8-band circadian rhythm +
@@ -664,7 +691,7 @@ std::vector<std::string> PinyinEngine::getZeroPrefixOpeners(int maxResults) {
             if (out.size() >= cap) {
                 break;
             }
-            if (w.empty() || w == lastCommittedOpenerEcho_ ||
+            if (w.empty() || isOpenerEcho(w) ||
                 std::ranges::find(out, w) != out.end()) {
                 continue;
             }
@@ -694,7 +721,7 @@ void PinyinEngine::acceptZeroPrefixOpener(const std::string &word) {
     const auto habitCtx = personal.habitContext();
     const uint64_t habitId = personal.habits().acceptOpener(habitCtx, word);
     personal.recordCommitStats(personal.resolvedActiveApp(), word, 0);
-    lastCommittedOpenerEcho_ = word;
+    recordOpenerEcho(word);
     {
         libime::PinyinUserTwin::CommitObservation oObs;
         oObs.ctx = personal.twinContext();
@@ -1126,7 +1153,7 @@ bool PinyinEngine::manageLearningAction(const std::string &action,
                     action == "clear_habits" ||
                     action == "merge_app" || action == "forget_word" ||
                     action == "forget_opener" || action == "forget_habit"))
-        lastCommittedOpenerEcho_.clear();
+        recentOpenerEchoes_.clear();
     return mutated && saveLearningData();
 }
 

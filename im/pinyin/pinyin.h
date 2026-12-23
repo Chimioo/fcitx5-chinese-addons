@@ -12,6 +12,7 @@
 #include "workerthread.h"
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <fcitx-config/configuration.h>
 #include <fcitx-config/enum.h>
 #include <fcitx-config/iniparser.h>
@@ -682,7 +683,9 @@ private:
     bool pendingClearAllLearning_ = false;
     bool pendingRevertedCommit_ = false;
     std::vector<std::string> pendingForgottenWords_;
-    std::string lastCommittedOpenerEcho_;
+    std::deque<std::string> recentOpenerEchoes_;
+    void recordOpenerEcho(std::string_view text);
+    bool isOpenerEcho(std::string_view word) const;
     int dirtyPersonalCommits_ = 0;
     uint64_t lastPersonalSaveSec_ = 0;
 #endif
