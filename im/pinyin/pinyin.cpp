@@ -771,21 +771,11 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                     isTurnStart);
                 if (profile.habits().options().livingModel &&
                     profile.activeInputRole() != libime::InputRole::SearchQuery) {
+                    auto &priorWords = state->livingClauseWords_;
                     if (isTurnStart) {
-                        state->livingClauseWords_.clear();
-                    }
-                    std::vector<std::string> priorWords;
-                    if (!isTurnStart) {
-                        if (!state->livingClauseWords_.empty()) {
-                            priorWords = state->livingClauseWords_;
-                        } else {
-                            priorWords.reserve(history.size());
-                            for (const auto &[w, _] : history) {
-                                if (!w.empty()) {
-                                    priorWords.push_back(w);
-                                }
-                            }
-                        }
+                        priorWords.clear();
+                    } else {
+                        seedLivingClause(priorWords, history);
                     }
                     const auto selSegs = context.selectedWordsWithPinyin();
                     std::vector<std::pair<std::string, std::string>> segPairs;
@@ -824,15 +814,7 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                     } else if (!sentence.empty()) {
                         state->livingClauseWords_.push_back(sentence);
                     }
-                    constexpr size_t kMaxLivingClauseWords = 24;
-                    if (state->livingClauseWords_.size() > kMaxLivingClauseWords) {
-                        state->livingClauseWords_.erase(
-                            state->livingClauseWords_.begin(),
-                            state->livingClauseWords_.begin() +
-                                static_cast<ptrdiff_t>(
-                                    state->livingClauseWords_.size() -
-                                    kMaxLivingClauseWords));
-                    }
+                    trimLivingClause(priorWords);
                 }
             }
             if (dirtyPersonalCommits_ >= 20) {

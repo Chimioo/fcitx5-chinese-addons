@@ -24,6 +24,24 @@ namespace learning_internal {
 
 using Habit = libime::PinyinHabitMemory;
 
+// Seed the clause once after resuming an editor. A temporary copy would
+// discard the restored prefix as soon as the next word is committed.
+inline void seedLivingClause(
+    std::vector<std::string> &clause,
+    const std::vector<libime::HistoryBigram::WordWithCode> &history) {
+    if (!clause.empty()) return;
+    for (const auto &[word, code] : history) {
+        if (!word.empty()) clause.push_back(word);
+    }
+}
+
+inline void trimLivingClause(std::vector<std::string> &clause) {
+    constexpr size_t limit = 24;
+    if (clause.size() > limit) {
+        clause.erase(clause.begin(), clause.end() - limit);
+    }
+}
+
 float staticCandidateSelfInfo(const libime::LanguageModel *lm,
                               const libime::SentenceResult *sent,
                               std::string_view text);

@@ -633,6 +633,9 @@ private:
     bool handlePuncCandidate(KeyEvent &event);
     bool handleCompose(KeyEvent &event);
     void resetPredict(InputContext *inputContext);
+#ifdef MIO_ENABLE_SMART_LEARNING
+    void resetPredictionSession(InputContext *ic);
+#endif
 
     std::string evaluateCustomPhrase(InputContext *inputContext,
                                      std::string_view key);

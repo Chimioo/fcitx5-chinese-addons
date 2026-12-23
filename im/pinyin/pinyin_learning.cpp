@@ -318,9 +318,11 @@ void PinyinEngine::applyHabits(
     auto &e = state->predictionExposure_;
     const std::string rawBefore = surroundingBeforeCursor(ic);
     e = recallHabits(profile, context, {}, rawBefore, state->livingClauseWords_);
-    libime::PinyinPrediction::blendHabitsScored(words, e, *config_.predictionSize);
-    if (*config_.learning && profile.habits().options().livingModel &&
-        !state->livingClauseWords_.empty() && profile.living().isReady()) {
+    const bool livingActive = *config_.learning && profile.habits().options().livingModel &&
+                              profile.living().isReady();
+    libime::PinyinPrediction::blendHabitsScored(words, e, *config_.predictionSize,
+                                               livingActive);
+    if (livingActive && !state->livingClauseWords_.empty()) {
         libime::PinyinPrediction::blendContinuation(
             words, profile.living().predictContinuation(profile.livingContext(),
                                                         state->livingClauseWords_),
@@ -341,12 +343,27 @@ void PinyinEngine::setNextTapHint(const libime::PinyinTapHint &hint) {
     pendingTapHint_ = hint;
 }
 
+void PinyinEngine::resetPredictionSession(InputContext *ic) {
+    lastCommittedOpenerEcho_.clear();
+    if (!ic || instance_->inputMethodEngine(ic) != this) return;
+    auto *state = ic->propertyFor(&factory_);
+    resetPredict(ic);
+    state->lastLivingCommitId_ = 0;
+    state->livingClauseWords_.clear();
+    state->context_.clearContextWords();
+    state->predictionExposure_ = {};
+    state->shortcutExposure_ = {};
+    state->selectedPrediction_ = {};
+}
+
 void PinyinEngine::setActiveAppPackage(const std::string &pkgName) {
     if (!ime_) {
         return;
     }
     auto &personal = ime_->personalProfile();
-    if (personal.activeApp() != pkgName) lastCommittedOpenerEcho_.clear();
+    if (personal.activeApp() != pkgName) {
+        resetPredictionSession(instance_->inputContextManager().lastFocusedInputContext());
+    }
     personal.setActiveApp(pkgName);
 }
 
@@ -852,29 +869,12 @@ void PinyinEngine::onPredictSelected(InputContext *ic,
             if (!isDictSuffix && personal.habits().options().enabled &&
                 personal.habits().options().livingModel &&
                 personal.activeInputRole() != libime::InputRole::SearchQuery) {
-                std::vector<std::string> priorWords;
-                if (!state->livingClauseWords_.empty()) {
-                    priorWords = state->livingClauseWords_;
-                } else {
-                    priorWords.reserve(pw.size());
-                    for (const auto &[w, _] : pw) {
-                        if (!w.empty()) {
-                            priorWords.push_back(w);
-                        }
-                    }
-                }
+                auto &priorWords = state->livingClauseWords_;
+                seedLivingClause(priorWords, pw);
                 state->lastLivingCommitId_ = personal.living().observeCommit(
                     personal.livingContext(), priorWords, word, {}, true);
-                state->livingClauseWords_.push_back(word);
-                constexpr size_t kMaxLivingClauseWords = 24;
-                if (state->livingClauseWords_.size() > kMaxLivingClauseWords) {
-                    state->livingClauseWords_.erase(
-                        state->livingClauseWords_.begin(),
-                        state->livingClauseWords_.begin() +
-                            static_cast<ptrdiff_t>(
-                                state->livingClauseWords_.size() -
-                                kMaxLivingClauseWords));
-                }
+                priorWords.push_back(word);
+                trimLivingClause(priorWords);
             } else if (isDictSuffix && !state->livingClauseWords_.empty()) {
                 state->livingClauseWords_.back().append(word);
             }
@@ -950,14 +950,8 @@ bool PinyinEngine::manageLearningAction(const std::string &action,
         if (ic && instance_->inputMethodEngine(ic) == this) {
             auto *state = ic->propertyFor(&factory_);
             if (!reset && !state->context_.empty()) return false;
-            resetPredict(ic);
-            state->lastLivingCommitId_ = 0;
-            state->livingClauseWords_.clear();
-            state->context_.clearContextWords();
-            state->predictionExposure_ = {};
-            state->selectedPrediction_ = {};
         }
-        lastCommittedOpenerEcho_.clear();
+        resetPredictionSession(ic);
         if (clear) {
             personal.living().clearPeer(personal.activeApp(), peer);
             ++dirtyPersonalCommits_;
@@ -1105,6 +1099,8 @@ bool PinyinEngine::manageLearningAction(const std::string &action,
         mutated = true;
     } else if (action == "set_app_peer" && !arg1.empty()) {
         mutated = personal.setAppPeer(arg1, arg2 == "1");
+    } else if (action == "set_prediction_isolated" && !arg1.empty()) {
+        mutated = personal.setPredictionIsolated(arg1, arg2 == "1");
     } else if (action == "set_app_isolated" && !arg1.empty()) {
         personal.setAppIsolated(arg1, arg2 != "0" && arg2 != "false");
         mutated = true;
@@ -1122,8 +1118,12 @@ bool PinyinEngine::manageLearningAction(const std::string &action,
         ime_->clearPersonalProfile();
         mutated = true;
     }
+    if (mutated && (action == "set_prediction_isolated" || action == "set_app_isolated") &&
+        arg1 == personal.resolvedActiveApp()) {
+        resetPredictionSession(instance_->inputContextManager().lastFocusedInputContext());
+    }
     if (mutated && (action == "clear_all_learning" || action == "clear_app" ||
-                    action == "clear_habits" || action == "set_app_isolated" ||
+                    action == "clear_habits" ||
                     action == "merge_app" || action == "forget_word" ||
                     action == "forget_opener" || action == "forget_habit"))
         lastCommittedOpenerEcho_.clear();
