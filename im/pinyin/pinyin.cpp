@@ -777,6 +777,20 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                     } else {
                         seedLivingClause(priorWords, history);
                     }
+                    if (!isTurnStart && !priorWords.empty() &&
+                        state->predictionExposure_.predict &&
+                        !state->predictionExposure_.displayed.empty() &&
+                        state->predictionExposure_.context.app ==
+                            profile.habitContext().app) {
+                        const uint64_t nowSec = profile.habitContext().now;
+                        const uint64_t expSec =
+                            state->predictionExposure_.context.now;
+                        if (nowSec >= expSec && nowSec - expSec <= 30ULL) {
+                            profile.living().observePredictionIgnored(
+                                profile.livingContext(), priorWords,
+                                state->predictionExposure_.displayed, sentence);
+                        }
+                    }
                     const auto selSegs = context.selectedWordsWithPinyin();
                     std::vector<std::pair<std::string, std::string>> segPairs;
                     segPairs.reserve(selSegs.size());
