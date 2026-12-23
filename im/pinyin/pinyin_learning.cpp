@@ -735,21 +735,17 @@ void PinyinEngine::acceptZeroPrefixOpener(const std::string &word) {
     }
     if (ic && instance_->inputMethodEngine(ic) == this) {
         auto *state = ic->propertyFor(&factory_);
-        state->lastCommitRecord_ = {};
-        state->lastHabitCommit_ = habitId;
-        state->lastLivingCommitId_ = 0;
         state->livingClauseWords_.clear();
         state->livingClauseWords_.push_back(word);
-        state->preCommitSuffix_.clear();
-        state->selectedPrediction_ = {word, habitCtx};
-        state->awaitingPostCommitBackspace_ = true;
-        state->lastCommitEpochMs_ = static_cast<uint64_t>(
+        PinyinState::UndoEntry entry;
+        entry.habitCommitId = habitId;
+        entry.selectedPrediction = {word, habitCtx};
+        entry.commitEpochMs = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())
                 .count());
-        if (*config_.predictionEnabled &&
-            !ic->capabilityFlags().testAny(
-                CapabilityFlag::PasswordOrSensitive)) {
+        state->pushUndoEntry(std::move(entry));
+        if (*config_.predictionEnabled && shouldLearn(ic)) {
             state->predictWords_ =
                 std::vector<libime::HistoryBigram::WordWithCode>{{word, ""}};
             updatePredict(ic);
@@ -890,14 +886,15 @@ void PinyinEngine::onPredictSelected(InputContext *ic,
             // cannot be evidence of a transition to a new word.
             auto ctx = isDictSuffix ? personal.habitContext()
                                     : withHistory(personal.habitContext(), pw);
-            state->lastHabitCommit_ = personal.habits().commit(
+            const uint64_t habitId = personal.habits().commit(
                 ctx, preceding(pw), word, {}, {}, state->predictionExposure_, true);
+            uint64_t livingId = 0;
             if (!isDictSuffix && personal.habits().options().enabled &&
                 personal.habits().options().livingModel &&
                 personal.activeInputRole() != libime::InputRole::SearchQuery) {
                 auto &priorWords = state->livingClauseWords_;
                 seedLivingClause(priorWords, pw);
-                state->lastLivingCommitId_ = personal.living().observeCommit(
+                livingId = personal.living().observeCommit(
                     personal.livingContext(), priorWords, word, {}, true);
                 priorWords.push_back(word);
                 trimLivingClause(priorWords);
@@ -905,12 +902,15 @@ void PinyinEngine::onPredictSelected(InputContext *ic,
                 state->livingClauseWords_.back().append(word);
             }
             // Undo must match the complete token passed to observeCommit.
-            state->selectedPrediction_ = {std::move(fullWord), std::move(ctx)};
-            state->awaitingPostCommitBackspace_ = true;
-            state->lastCommitEpochMs_ =
+            PinyinState::UndoEntry entry;
+            entry.habitCommitId = habitId;
+            entry.livingCommitId = livingId;
+            entry.selectedPrediction = {std::move(fullWord), std::move(ctx)};
+            entry.commitEpochMs = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch())
-                    .count();
+                    .count());
+            state->pushUndoEntry(std::move(entry));
         }
         if (dirtyPersonalCommits_ >= 20) {
             savePersonalIfDirty(120, 20);
@@ -1026,6 +1026,7 @@ bool PinyinEngine::manageLearningAction(const std::string &action,
     } else if (action == "clear_habits") {
         personal.habits().clear();
         personal.living().clearUserState();
+        livingLoadFailed_ = false;
         mutated = true;
     } else if (action == "forget_habit" && !arg1.empty()) {
         personal.habits().forget(arg1);
@@ -1142,6 +1143,10 @@ bool PinyinEngine::manageLearningAction(const std::string &action,
         ime_->dict()->clear(libime::PinyinDictionary::UserDict);
         ime_->model()->history().clear();
         ime_->clearPersonalProfile();
+        dictLoadFailed_ = false;
+        historyLoadFailed_ = false;
+        personalLoadFailed_ = false;
+        livingLoadFailed_ = false;
         mutated = true;
     }
     if (mutated && (action == "set_prediction_isolated" || action == "set_app_isolated") &&
@@ -1526,52 +1531,67 @@ void PinyinEngine::undoHabit(PinyinState *state) {
 
 bool PinyinEngine::handlePostCommitUnlearn(InputContext *inputContext,
                                            PinyinState *state) {
-    if (!shouldLearn(inputContext) || !state->awaitingPostCommitBackspace_ ||
-        (!state->lastCommitRecord_.valid && state->selectedPrediction_.word.empty())) {
+    if (!shouldLearn(inputContext) || state->undoStack_.empty()) {
         return false;
-    }
-    state->awaitingPostCommitBackspace_ = false;
-    const auto &profile = ime_->personalProfile();
-    const auto &last = state->lastCommitRecord_;
-    if (last.valid) {
-        if (last.appId != profile.resolvedActiveApp() ||
-            last.inputRole != profile.activeInputRole()) {
-            state->lastCommitRecord_ = {};
-            state->lastCommitEpochMs_ = 0;
-            return false;
-        }
-    } else if (!state->selectedPrediction_.word.empty()) {
-        const auto curCtx = profile.habitContext();
-        if (state->selectedPrediction_.scope.app != curCtx.app ||
-            state->selectedPrediction_.scope.role != curCtx.role) {
-            state->selectedPrediction_ = {};
-            state->lastCommitEpochMs_ = 0;
-            return false;
-        }
     }
     const uint64_t nowMs = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch())
             .count());
-    constexpr uint64_t kPostCommitUndoTtlMs = 8000ULL;
-    if (state->lastCommitEpochMs_ > 0 &&
-        nowMs > state->lastCommitEpochMs_ + kPostCommitUndoTtlMs) {
-        state->lastCommitRecord_ = {};
-        state->selectedPrediction_ = {};
-        state->lastCommitEpochMs_ = 0;
+    constexpr uint64_t kPostCommitUndoTtlMs = 15000ULL;
+    while (!state->undoStack_.empty() &&
+           nowMs > state->undoStack_.front().commitEpochMs +
+                       kPostCommitUndoTtlMs) {
+        state->undoStack_.pop_front();
+    }
+    if (state->undoStack_.empty()) {
+        state->syncTopUndoFields();
         return false;
     }
-    auto rec = std::move(state->lastCommitRecord_);
-    state->lastUnlearnedWord_ =
-        rec.valid ? rec.committedWord : state->selectedPrediction_.word;
-    state->lastUnlearnedEpochMs_ = nowMs;
-    undoHabit(state);
-    state->lastCommitRecord_ = {};
-    state->lastCommitEpochMs_ = 0;
-    if (rec.valid) {
-        state->context_.unlearnCommit(rec);
-        if (!rec.scopedRecall) state->context_.seedBacktrackFailedRaw(rec.rawInput);
+    auto entry = std::move(state->undoStack_.back());
+    state->undoStack_.pop_back();
+    const auto &profile = ime_->personalProfile();
+    if (entry.commitRecord.valid) {
+        if (entry.commitRecord.appId != profile.resolvedActiveApp() ||
+            entry.commitRecord.inputRole != profile.activeInputRole()) {
+            state->clearUndoStack();
+            return false;
+        }
+    } else if (!entry.selectedPrediction.word.empty()) {
+        const auto curCtx = profile.habitContext();
+        if (entry.selectedPrediction.scope.app != curCtx.app ||
+            entry.selectedPrediction.scope.role != curCtx.role) {
+            state->clearUndoStack();
+            return false;
+        }
+    } else {
+        state->syncTopUndoFields();
+        return false;
     }
+    state->lastUnlearnedWord_ = entry.commitRecord.valid
+                                    ? entry.commitRecord.committedWord
+                                    : entry.selectedPrediction.word;
+    state->lastUnlearnedEpochMs_ = nowMs;
+    auto &p = ime_->personalProfile();
+    if (entry.habitCommitId != 0) {
+        p.habits().undo(entry.habitCommitId, p.habitContext());
+    }
+    if (entry.livingCommitId != 0) {
+        p.living().undoCommit(p.livingContext(), entry.livingCommitId);
+    }
+    if (!entry.selectedPrediction.word.empty()) {
+        p.userTwin().observeUndo(entry.selectedPrediction.word, false);
+    }
+    if (entry.commitRecord.valid) {
+        state->context_.unlearnCommit(entry.commitRecord);
+        if (!entry.commitRecord.scopedRecall) {
+            state->context_.seedBacktrackFailedRaw(entry.commitRecord.rawInput);
+        }
+    }
+    state->livingClauseWords_.clear();
+    state->predictionExposure_ = {};
+    state->shortcutExposure_ = {};
+    state->syncTopUndoFields();
     dirtyPersonalCommits_++;
     state->context_.clearContextWords();
     resetPredict(inputContext);
@@ -1643,12 +1663,13 @@ bool PinyinEngine::tryTapToRevert(InputContext *inputContext,
     auto savedRec = std::move(state->lastCommitRecord_);
     state->lastUnlearnedWord_ = savedRec.committedWord;
     state->lastUnlearnedEpochMs_ = nowMs;
-    state->awaitingPostCommitBackspace_ = false;
-    state->lastCommitRecord_ = {};
-    state->lastCommitEpochMs_ = 0;
+    if (!state->undoStack_.empty()) {
+        state->undoStack_.pop_back();
+    }
 
     resetPredict(inputContext);
     undoHabit(state);
+    state->syncTopUndoFields();
     state->context_.clearContextWords();
     if (!savedRec.prevContextWord.empty()) {
         state->context_.setContextWords(savedRec.prev2ContextWord.empty()
@@ -1681,7 +1702,9 @@ void PinyinEngine::rebuildContextWordsFromSurrounding(
     if (!inputContext || !state || !state->context_.empty()) {
         return;
     }
-    if (inputContext->capabilityFlags().testAny(CapabilityFlag::PasswordOrSensitive)) {
+    if (!shouldLearn(inputContext) &&
+        inputContext->capabilityFlags().testAny(
+            CapabilityFlag::PasswordOrSensitive)) {
         state->context_.clearContextWords();
         state->predictionExposure_ = {};
         state->shortcutExposure_ = {};
@@ -1732,43 +1755,8 @@ void PinyinEngine::rebuildContextWordsFromSurrounding(
         state->livingClauseWords_.clear();
     }
 
-    auto isSentenceBreak = [](uint32_t cp) {
-        return cp == '\n' || cp == '\r' || cp == '.' || cp == '!' ||
-               cp == '?' || cp == ';' || cp == 0x3002 /* 。 */ ||
-               cp == 0xFF01 /* ！ */ || cp == 0xFF1F /* ？ */ ||
-               cp == 0xFF1B /* ； */;
-    };
-    struct CharSpan {
-        size_t start;
-        size_t len;
-    };
-    std::vector<CharSpan> hanziRun;
-    hanziRun.reserve(8);
-    size_t charIdx = 0;
-    size_t bytePos = 0;
-    size_t nonHanSinceLastHan = 0;
-    auto charRange = utf8::MakeUTF8CharRange(text);
-    for (auto it = charRange.begin();
-         it != charRange.end() && charIdx < cursor; ++it, ++charIdx) {
-        const uint32_t cp = *it;
-        const size_t chLen = it.charLength();
-        if (isCjkHanziCodePoint(cp)) {
-            hanziRun.push_back({bytePos, chLen});
-            if (hanziRun.size() > 8) {
-                hanziRun.erase(hanziRun.begin());
-            }
-            nonHanSinceLastHan = 0;
-        } else if (isSentenceBreak(cp)) {
-            hanziRun.clear();
-            nonHanSinceLastHan = 0;
-        } else {
-            nonHanSinceLastHan++;
-            if (nonHanSinceLastHan > 16) {
-                hanziRun.clear();
-            }
-        }
-        bytePos += chLen;
-    }
+    const auto hanziRun =
+        learning_internal::extractTrailingContiguousHanzi(text, cursorBytePos, 8);
     if (hanziRun.empty()) {
         state->context_.clearContextWords();
         return;

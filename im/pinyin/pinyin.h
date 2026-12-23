@@ -483,11 +483,56 @@ public:
         std::string word;
         libime::PinyinHabitMemory::Context scope;
     } selectedPrediction_;
+    struct UndoEntry {
+        libime::PinyinContext::LastLearnRecord commitRecord;
+        uint64_t habitCommitId = 0;
+        uint64_t livingCommitId = 0;
+        SelectedPrediction selectedPrediction;
+        std::string preCommitSuffix;
+        uint64_t commitEpochMs = 0;
+    };
+    static constexpr size_t kMaxUndoDepth = 4;
+    std::deque<UndoEntry> undoStack_;
     bool awaitingPostCommitBackspace_ = false;
     uint64_t lastCommitEpochMs_ = 0;
     uint64_t lastTypeEpochMs_ = 0;
     std::string lastUnlearnedWord_;
     uint64_t lastUnlearnedEpochMs_ = 0;
+
+    void syncTopUndoFields() {
+        if (undoStack_.empty()) {
+            lastCommitRecord_ = {};
+            lastHabitCommit_ = 0;
+            lastLivingCommitId_ = 0;
+            selectedPrediction_ = {};
+            preCommitSuffix_.clear();
+            lastCommitEpochMs_ = 0;
+            awaitingPostCommitBackspace_ = false;
+        } else {
+            const auto &top = undoStack_.back();
+            lastCommitRecord_ = top.commitRecord;
+            lastHabitCommit_ = top.habitCommitId;
+            lastLivingCommitId_ = top.livingCommitId;
+            selectedPrediction_ = top.selectedPrediction;
+            preCommitSuffix_ = top.preCommitSuffix;
+            lastCommitEpochMs_ = top.commitEpochMs;
+            awaitingPostCommitBackspace_ =
+                top.commitRecord.valid || !top.selectedPrediction.word.empty();
+        }
+    }
+
+    void pushUndoEntry(UndoEntry entry) {
+        undoStack_.push_back(std::move(entry));
+        while (undoStack_.size() > kMaxUndoDepth) {
+            undoStack_.pop_front();
+        }
+        syncTopUndoFields();
+    }
+
+    void clearUndoStack() {
+        undoStack_.clear();
+        syncTopUndoFields();
+    }
 #endif
 };
 
@@ -688,6 +733,10 @@ private:
     bool isOpenerEcho(std::string_view word) const;
     int dirtyPersonalCommits_ = 0;
     uint64_t lastPersonalSaveSec_ = 0;
+    bool dictLoadFailed_ = false;
+    bool historyLoadFailed_ = false;
+    bool personalLoadFailed_ = false;
+    bool livingLoadFailed_ = false;
 #endif
     std::vector<std::regex> quickphraseTriggerRegex_;
 #ifdef MIO_ENABLE_SMART_LEARNING

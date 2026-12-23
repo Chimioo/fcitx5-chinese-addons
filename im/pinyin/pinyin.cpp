@@ -842,15 +842,20 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
         }
         state->shortcutExposure_ = {};
         state->predictionExposure_ = {};
-        state->awaitingPostCommitBackspace_ =
-            !sentence.empty() && state->lastCommitRecord_.valid;
-        if (state->awaitingPostCommitBackspace_) {
-            state->lastCommitEpochMs_ = static_cast<uint64_t>(
+        if (!sentence.empty() && state->lastCommitRecord_.valid) {
+            const uint64_t commitMs = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch())
                     .count());
+            PinyinState::UndoEntry entry;
+            entry.commitRecord = state->lastCommitRecord_;
+            entry.habitCommitId = state->lastHabitCommit_;
+            entry.livingCommitId = state->lastLivingCommitId_;
+            entry.preCommitSuffix = state->preCommitSuffix_;
+            entry.commitEpochMs = commitMs;
+            state->pushUndoEntry(std::move(entry));
         } else {
-            state->lastCommitEpochMs_ = 0;
+            state->clearUndoStack();
         }
         if (shouldLearn(inputContext) && !sentence.empty()) {
             recordOpenerEcho(sentence);
@@ -1401,8 +1406,15 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
 }
 
 bool PinyinEngine::shouldLearn(const InputContext *inputContext) const {
-    return *config_.learning && !inputContext->capabilityFlags().testAny(
-                                    CapabilityFlag::PasswordOrSensitive);
+    if (!*config_.learning) {
+        return false;
+    }
+    const auto flags = inputContext->capabilityFlags();
+    return !flags.testAny(CapabilityFlag::PasswordOrSensitive) &&
+           !flags.test(CapabilityFlag::Email) &&
+           !flags.test(CapabilityFlag::Url) &&
+           !flags.test(CapabilityFlag::Number) &&
+           !flags.test(CapabilityFlag::Dialable);
 }
 
 std::string PinyinEngine::evaluateCustomPhrase(InputContext *inputContext,
@@ -1455,15 +1467,61 @@ PinyinEngine::PinyinEngine(Instance *instance)
     prediction_.setPersonalProfile(&ime_->personalProfile());
 #endif
 
-    do {
 #ifdef MIO_ENABLE_SMART_LEARNING
-        auto file = standardPath.open(StandardPathsType::PkgData,
-                                      "pinyin/user.dict",
-                                      StandardPathsMode::User);
+    {
+        const auto userPkgDir =
+            standardPath.userDirectory(StandardPathsType::PkgData);
+        const auto userDictPath = userPkgDir / "pinyin/user.dict";
+        if (!learning_internal::loadFileWithBackupAndQuarantine(
+                userDictPath, dictLoadFailed_, [this](std::istream &in) {
+                    ime_->dict()->load(libime::PinyinDictionary::UserDict, in,
+                                       libime::PinyinDictFormat::Binary);
+                    return true;
+                })) {
+            PINYIN_ERROR()
+                << "Failed to load pinyin dict (and .bak); preserving corrupt file";
+        }
+        const auto userHistoryPath = userPkgDir / "pinyin/user.history";
+        if (!learning_internal::loadFileWithBackupAndQuarantine(
+                userHistoryPath, historyLoadFailed_, [this](std::istream &in) {
+                    ime_->model()->load(in);
+                    return true;
+                })) {
+            PINYIN_ERROR()
+                << "Failed to load pinyin history (and .bak); preserving corrupt file";
+        }
+        const auto userPersonalPath = userPkgDir / "pinyin/user.personal";
+        if (!learning_internal::loadFileWithBackupAndQuarantine(
+                userPersonalPath, personalLoadFailed_,
+                [this](std::istream &in) {
+                    return ime_->loadPersonalProfile(in);
+                })) {
+            PINYIN_ERROR()
+                << "Failed to load pinyin personal profile (and .bak); preserving corrupt file";
+        }
+        auto livingModelPath = standardPath.locate(StandardPathsType::Data,
+                                                   "libime/mio_living.bin");
+        if (livingModelPath.empty()) {
+            livingModelPath = standardPath.locate(
+                StandardPathsType::Data,
+                LIBIME_INSTALL_PKGDATADIR "/mio_living.bin");
+        }
+        if (!livingModelPath.empty()) {
+            ime_->personalProfile().living().loadModelAsync(livingModelPath);
+        }
+        const auto userLivingPath = userPkgDir / "pinyin/user.living";
+        if (!learning_internal::loadFileWithBackupAndQuarantine(
+                userLivingPath, livingLoadFailed_, [this](std::istream &in) {
+                    return ime_->personalProfile().living().loadUserState(in);
+                })) {
+            PINYIN_ERROR()
+                << "Failed to load pinyin living state (and .bak); preserving corrupt file";
+        }
+    }
 #else
+    do {
         auto file =
             standardPath.open(StandardPathsType::PkgData, "pinyin/user.dict");
-#endif
 
         if (!file.isValid()) {
             break;
@@ -1482,11 +1540,6 @@ PinyinEngine::PinyinEngine(Instance *instance)
         auto file =
             standardPath.open(StandardPathsType::PkgData, "pinyin/user.history",
                               StandardPathsMode::User);
-#ifdef MIO_ENABLE_SMART_LEARNING
-        if (!file.isValid()) {
-            break;
-        }
-#endif
 
         try {
             IFDStreamBuf buffer(file.fd());
@@ -1496,50 +1549,6 @@ PinyinEngine::PinyinEngine(Instance *instance)
             PINYIN_ERROR() << "Failed to load pinyin history: " << e.what();
         }
     } while (0);
-#ifdef MIO_ENABLE_SMART_LEARNING
-    do {
-        auto file = standardPath.open(StandardPathsType::PkgData,
-                                      "pinyin/user.personal",
-                                      StandardPathsMode::User);
-        if (!file.isValid()) {
-            break;
-        }
-        try {
-            IFDStreamBuf buffer(file.fd());
-            std::istream in(&buffer);
-            ime_->loadPersonalProfile(in);
-        } catch (const std::exception &e) {
-            PINYIN_ERROR() << "Failed to load pinyin personal profile: "
-                           << e.what();
-        }
-    } while (0);
-    // Living v2: start async background load of 5.8 MiB MIO2 INT8 model
-    // (non-blocking; gracefully falls back until ready) and restore user state.
-    {
-        auto livingModelPath =
-            standardPath.locate(StandardPathsType::Data, "libime/mio_living.bin");
-        if (livingModelPath.empty()) {
-            livingModelPath = standardPath.locate(
-                StandardPathsType::Data,
-                LIBIME_INSTALL_PKGDATADIR "/mio_living.bin");
-        }
-        if (!livingModelPath.empty()) {
-            ime_->personalProfile().living().loadModelAsync(livingModelPath);
-        }
-        auto livingUserFile = standardPath.open(StandardPathsType::PkgData,
-                                                "pinyin/user.living",
-                                                StandardPathsMode::User);
-        if (livingUserFile.isValid()) {
-            try {
-                IFDStreamBuf buffer(livingUserFile.fd());
-                std::istream in(&buffer);
-                ime_->personalProfile().living().loadUserState(in);
-            } catch (const std::exception &e) {
-                PINYIN_ERROR() << "Failed to load pinyin living state: "
-                               << e.what();
-            }
-        }
-    }
 #endif
 
     ime_->setScoreFilter(1);
@@ -1611,32 +1620,21 @@ PinyinEngine::PinyinEngine(Instance *instance)
             }
             auto *state = inputContext->propertyFor(&factory_);
             if (state->context_.empty()) {
-                // Invalidate post-commit backspace window if cursor moved away
-                // from the freshly committed text after the commit settles.
-                if (state->awaitingPostCommitBackspace_ &&
-                    (state->lastCommitRecord_.valid ||
-                     !state->selectedPrediction_.word.empty())) {
+                // Prune expired undo entries (> 15s) without immediately
+                // wiping the multi-step undo stack on minor cursor jitter;
+                // exact tail matching is verified on actual backspace/undo.
+                if (!state->undoStack_.empty()) {
                     const uint64_t nowMs = static_cast<uint64_t>(
                         std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now().time_since_epoch())
                             .count());
-                    if (nowMs > state->lastCommitEpochMs_ + 250ULL) {
-                        const auto &surr = inputContext->surroundingText();
-                        const std::string &committed =
-                            state->lastCommitRecord_.valid
-                                ? state->lastCommitRecord_.committedWord
-                                : state->selectedPrediction_.word;
-                        const std::string beforeCursor =
-                            committed.empty()
-                                ? std::string{}
-                                : surroundingBeforeCursor(inputContext,
-                                                          committed.size() + 16);
-                        if (!surr.isValid() || surr.cursor() != surr.anchor() ||
-                            committed.empty() ||
-                            !beforeCursor.ends_with(committed)) {
-                            state->awaitingPostCommitBackspace_ = false;
-                        }
+                    constexpr uint64_t kUndoTtlMs = 15000ULL;
+                    while (!state->undoStack_.empty() &&
+                           nowMs > state->undoStack_.front().commitEpochMs +
+                                       kUndoTtlMs) {
+                        state->undoStack_.pop_front();
                     }
+                    state->syncTopUndoFields();
                 }
                 rebuildContextWordsFromSurrounding(inputContext, state);
             }
@@ -2949,8 +2947,13 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
     auto *inputContext = event.inputContext();
     auto *state = inputContext->propertyFor(&factory_);
 #ifdef MIO_ENABLE_SMART_LEARNING
-    state->context_.setSensitiveField(inputContext->capabilityFlags().testAny(
-        CapabilityFlag::PasswordOrSensitive));
+    state->context_.setSensitiveField(
+        inputContext->capabilityFlags().testAny(
+            CapabilityFlag::PasswordOrSensitive) ||
+        inputContext->capabilityFlags().test(CapabilityFlag::Email) ||
+        inputContext->capabilityFlags().test(CapabilityFlag::Url) ||
+        inputContext->capabilityFlags().test(CapabilityFlag::Number) ||
+        inputContext->capabilityFlags().test(CapabilityFlag::Dialable));
 #endif
 
     std::shared_future<uint32_t> keyChr =
@@ -2977,9 +2980,19 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
     std::optional<libime::PinyinTapHint> tapHint = std::move(pendingTapHint_);
     pendingTapHint_.reset();
 
-    // Expire post-commit backspace window once any non-Backspace key is pressed.
-    if (!event.key().isModifier() && !event.key().check(FcitxKey_BackSpace)) {
-        state->awaitingPostCommitBackspace_ = false;
+    // Keep the multi-step undo stack alive across benign navigation/modifier
+    // keys; only prune entries older than the 15-second undo window.
+    if (!state->undoStack_.empty()) {
+        const uint64_t nowMs = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        constexpr uint64_t kUndoTtlMs = 15000ULL;
+        while (!state->undoStack_.empty() &&
+               nowMs > state->undoStack_.front().commitEpochMs + kUndoTtlMs) {
+            state->undoStack_.pop_front();
+        }
+        state->syncTopUndoFields();
     }
 
 #endif
@@ -3469,9 +3482,7 @@ void PinyinEngine::doReset(InputContext *inputContext) const {
     state->keyReleased_ = -1;
     state->keyReleasedIndex_ = -2;
 #ifdef MIO_ENABLE_SMART_LEARNING
-    state->awaitingPostCommitBackspace_ = false;
-    state->lastCommitEpochMs_ = 0;
-    state->lastCommitRecord_ = {};
+    state->clearUndoStack();
     state->lastUnlearnedWord_.clear();
     state->lastUnlearnedEpochMs_ = 0;
 #endif
@@ -3488,50 +3499,47 @@ bool PinyinEngine::saveLearningData() {
 #endif
     const auto &standardPath = StandardPaths::global();
 #ifdef MIO_ENABLE_SMART_LEARNING
-    const bool savedDict = standardPath.safeSave(
-#else
-    standardPath.safeSave(
-#endif
-        StandardPathsType::PkgData, "pinyin/user.dict", [this](int fd) {
+    const auto userPkgDir =
+        standardPath.userDirectory(StandardPathsType::PkgData);
+    auto saveWithBackup = [&](const char *relPath, bool loadFailed,
+                              auto &&writer) -> bool {
+        if (loadFailed) {
+            PINYIN_ERROR() << "Skipping save of " << relPath
+                           << " because initial load failed (corrupt file preserved)";
+            return true;
+        }
+        learning_internal::rotateBackupBeforeSave(userPkgDir / relPath);
+        return standardPath.safeSave(StandardPathsType::PkgData, relPath,
+                                     std::forward<decltype(writer)>(writer));
+    };
+    const bool savedDict = saveWithBackup(
+        "pinyin/user.dict", dictLoadFailed_, [this](int fd) {
             OFDStreamBuf buffer(fd);
             std::ostream out(&buffer);
             try {
                 ime_->dict()->save(libime::PinyinDictionary::UserDict, out,
                                    libime::PinyinDictFormat::Binary);
-#ifdef MIO_ENABLE_SMART_LEARNING
                 return static_cast<bool>(out.flush());
-#else
-                return static_cast<bool>(out);
-#endif
             } catch (const std::exception &e) {
                 PINYIN_ERROR() << "Failed to save pinyin dict: " << e.what();
                 return false;
             }
         });
-#ifdef MIO_ENABLE_SMART_LEARNING
-    const bool savedHistory = standardPath.safeSave(
-#else
-    standardPath.safeSave(
-#endif
-        StandardPathsType::PkgData, "pinyin/user.history", [this](int fd) {
+    const bool savedHistory = saveWithBackup(
+        "pinyin/user.history", historyLoadFailed_, [this](int fd) {
             OFDStreamBuf buffer(fd);
             std::ostream out(&buffer);
             try {
                 ime_->model()->save(out);
-#ifdef MIO_ENABLE_SMART_LEARNING
                 return static_cast<bool>(out.flush());
-#else
-                return true;
-#endif
             } catch (const std::exception &e) {
                 PINYIN_ERROR() << "Failed to save pinyin history: " << e.what();
                 return false;
             }
         });
-#ifdef MIO_ENABLE_SMART_LEARNING
     ime_->personalProfile().userTwin().consolidateIdle();
-    const bool savedPersonal = standardPath.safeSave(
-        StandardPathsType::PkgData, "pinyin/user.personal", [this](int fd) {
+    const bool savedPersonal = saveWithBackup(
+        "pinyin/user.personal", personalLoadFailed_, [this](int fd) {
             OFDStreamBuf buffer(fd);
             std::ostream out(&buffer);
             try {
@@ -3543,8 +3551,8 @@ bool PinyinEngine::saveLearningData() {
                 return false;
             }
         });
-    const bool savedLiving = standardPath.safeSave(
-        StandardPathsType::PkgData, "pinyin/user.living", [this](int fd) {
+    const bool savedLiving = saveWithBackup(
+        "pinyin/user.living", livingLoadFailed_, [this](int fd) {
             OFDStreamBuf buffer(fd);
             std::ostream out(&buffer);
             try {
@@ -3556,7 +3564,7 @@ bool PinyinEngine::saveLearningData() {
             }
         });
     if (!savedDict || !savedHistory || !savedPersonal || !savedLiving) {
-        // Retry all three files even for a dashboard action with no commits.
+        // Retry all files even for a dashboard action with no commits.
         dirtyPersonalCommits_ = 1;
         lastPersonalSaveSec_ = 0;
         return false;
@@ -3567,6 +3575,32 @@ bool PinyinEngine::saveLearningData() {
             std::chrono::steady_clock::now().time_since_epoch())
             .count());
     return true;
+#else
+    standardPath.safeSave(
+        StandardPathsType::PkgData, "pinyin/user.dict", [this](int fd) {
+            OFDStreamBuf buffer(fd);
+            std::ostream out(&buffer);
+            try {
+                ime_->dict()->save(libime::PinyinDictionary::UserDict, out,
+                                   libime::PinyinDictFormat::Binary);
+                return static_cast<bool>(out);
+            } catch (const std::exception &e) {
+                PINYIN_ERROR() << "Failed to save pinyin dict: " << e.what();
+                return false;
+            }
+        });
+    standardPath.safeSave(
+        StandardPathsType::PkgData, "pinyin/user.history", [this](int fd) {
+            OFDStreamBuf buffer(fd);
+            std::ostream out(&buffer);
+            try {
+                ime_->model()->save(out);
+                return true;
+            } catch (const std::exception &e) {
+                PINYIN_ERROR() << "Failed to save pinyin history: " << e.what();
+                return false;
+            }
+        });
 #endif
 }
 
@@ -3701,14 +3735,8 @@ void PinyinEngine::cloudPinyinSelected(InputContext *inputContext,
         }
     }
 #ifdef MIO_ENABLE_SMART_LEARNING
-    state->awaitingPostCommitBackspace_ = false;
-    state->lastCommitRecord_ = {};
-    state->lastCommitEpochMs_ = 0;
-    state->selectedPrediction_ = {};
-    state->lastHabitCommit_ = 0;
-    state->lastLivingCommitId_ = 0;
+    state->clearUndoStack();
     state->livingClauseWords_.clear();
-    state->preCommitSuffix_.clear();
 #endif
     state->context_.clear();
     inputContext->commitString(selected + word);
