@@ -839,7 +839,6 @@ void PinyinEngine::onPredictSelected(InputContext *ic,
         if (isDictSuffix && !prev1.empty()) {
             fullWord = std::string(prev1) + word;
         }
-        personal.observeMixedWord(fullWord);
         personal.recordCommitStats(personal.resolvedActiveApp(), fullWord,
                                    displayedRank);
         {
