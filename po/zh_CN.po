@@ -393,6 +393,10 @@ msgstr "个性化提升常用候选词排序"
 msgid "Learn typo corrections after backspace"
 msgstr "退格改错关联学习（按相似度记住纠错词）"
 
+#: im/pinyin/pinyin.h:251
+msgid "Revert committed word to pinyin on BackSpace"
+msgstr "上屏后立即退格恢复原拼音"
+
 #: im/table/ime.h:293
 msgid "Display Hint for word"
 msgstr "显示词的提示"

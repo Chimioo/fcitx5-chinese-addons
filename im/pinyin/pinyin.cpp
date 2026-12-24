@@ -120,6 +120,18 @@ FCITX_DEFINE_LOG_CATEGORY(pinyin, "pinyin");
 #define PINYIN_DEBUG() FCITX_LOGC(pinyin, Debug)
 #define PINYIN_ERROR() FCITX_LOGC(pinyin, Error)
 
+bool isSensitiveInput(const InputContext *inputContext) {
+    if (!inputContext) {
+        return false;
+    }
+    const auto flags = inputContext->capabilityFlags();
+    return flags.testAny(CapabilityFlag::PasswordOrSensitive) ||
+           flags.test(CapabilityFlag::Email) ||
+           flags.test(CapabilityFlag::Url) ||
+           flags.test(CapabilityFlag::Number) ||
+           flags.test(CapabilityFlag::Dialable);
+}
+
 template <typename T>
 std::unique_ptr<CandidateList>
 #ifdef MIO_ENABLE_SMART_LEARNING
@@ -392,8 +404,7 @@ void PinyinEngine::initPredict(InputContext *inputContext) {
 #endif
     auto *state = inputContext->propertyFor(&factory_);
 #ifdef MIO_ENABLE_SMART_LEARNING
-    const bool sensitive = inputContext->capabilityFlags().testAny(
-        CapabilityFlag::PasswordOrSensitive);
+    const bool sensitive = isSensitiveInput(inputContext);
     state->context_.setSensitiveField(sensitive);
 #endif
     // clear state no matter what.
@@ -501,8 +512,7 @@ void PinyinEngine::updatePredict(InputContext *inputContext) {
 
     auto *state = inputContext->propertyFor(&factory_);
 #ifdef MIO_ENABLE_SMART_LEARNING
-    const bool sensitive = inputContext->capabilityFlags().testAny(
-        CapabilityFlag::PasswordOrSensitive);
+    const bool sensitive = isSensitiveInput(inputContext);
     state->context_.setSensitiveField(sensitive);
     if (sensitive) {
         state->predictionExposure_ = {};
@@ -686,8 +696,7 @@ void PinyinEngine::updatePuncCandidate(
 void PinyinEngine::updateUI(InputContext *inputContext) {
     auto *state = inputContext->propertyFor(&factory_);
 #ifdef MIO_ENABLE_SMART_LEARNING
-    state->context_.setSensitiveField(inputContext->capabilityFlags().testAny(
-        CapabilityFlag::PasswordOrSensitive));
+    state->context_.setSensitiveField(isSensitiveInput(inputContext));
     if (state->context_.selected()) captureDisplayed(inputContext, state->shortcutExposure_);
 #endif
     inputContext->inputPanel().reset();
@@ -1409,12 +1418,7 @@ bool PinyinEngine::shouldLearn(const InputContext *inputContext) const {
     if (!*config_.learning) {
         return false;
     }
-    const auto flags = inputContext->capabilityFlags();
-    return !flags.testAny(CapabilityFlag::PasswordOrSensitive) &&
-           !flags.test(CapabilityFlag::Email) &&
-           !flags.test(CapabilityFlag::Url) &&
-           !flags.test(CapabilityFlag::Number) &&
-           !flags.test(CapabilityFlag::Dialable);
+    return !isSensitiveInput(inputContext);
 }
 
 std::string PinyinEngine::evaluateCustomPhrase(InputContext *inputContext,
@@ -1839,6 +1843,9 @@ void PinyinEngine::populateConfig() {
                                        *config_.adaptiveCandidateLearning);
     ime_->setAdaptiveBackspaceLearning(masterLearn &&
                                        *config_.adaptiveBackspaceLearning);
+    if (!tapToRevertOverride_.has_value()) {
+        tapToRevertEnabled_ = *config_.tapToRevert;
+    }
 #endif
 
     // Setup fuzzy flags.
@@ -2101,8 +2108,7 @@ void PinyinEngine::activate(const fcitx::InputMethodEntry &entry,
     auto *state = inputContext->propertyFor(&factory_);
 #ifdef MIO_ENABLE_SMART_LEARNING
     pendingTapHint_.reset();
-    state->context_.setSensitiveField(inputContext->capabilityFlags().testAny(
-        CapabilityFlag::PasswordOrSensitive));
+    state->context_.setSensitiveField(isSensitiveInput(inputContext));
     ime_->personalProfile().living().endSession();
 #endif
     state->context_.setUseShuangpin(entry.uniqueName() == "shuangpin");
@@ -2947,13 +2953,7 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
     auto *inputContext = event.inputContext();
     auto *state = inputContext->propertyFor(&factory_);
 #ifdef MIO_ENABLE_SMART_LEARNING
-    state->context_.setSensitiveField(
-        inputContext->capabilityFlags().testAny(
-            CapabilityFlag::PasswordOrSensitive) ||
-        inputContext->capabilityFlags().test(CapabilityFlag::Email) ||
-        inputContext->capabilityFlags().test(CapabilityFlag::Url) ||
-        inputContext->capabilityFlags().test(CapabilityFlag::Number) ||
-        inputContext->capabilityFlags().test(CapabilityFlag::Dialable));
+    state->context_.setSensitiveField(isSensitiveInput(inputContext));
 #endif
 
     std::shared_future<uint32_t> keyChr =

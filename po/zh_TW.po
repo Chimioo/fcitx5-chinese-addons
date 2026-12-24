@@ -395,6 +395,10 @@ msgstr "個人化提升常用候選詞排序"
 msgid "Learn typo corrections after backspace"
 msgstr "退格改錯關聯學習（依相似度記住糾錯詞）"
 
+#: im/pinyin/pinyin.h:251
+msgid "Revert committed word to pinyin on BackSpace"
+msgstr "上屏後立即退格恢復原拼音"
+
 #: im/table/ime.h:293
 msgid "Display Hint for word"
 msgstr "顯示單字提示"

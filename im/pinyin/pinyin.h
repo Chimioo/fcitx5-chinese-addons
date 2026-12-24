@@ -229,7 +229,10 @@ FCITX_CONFIGURATION(
         _("Boost personalized candidate preferences"), true};                  \
     Option<bool> adaptiveBackspaceLearning{                                    \
         this, "AdaptiveBackspaceLearning",                                     \
-        _("Learn typo corrections after backspace"), true};
+        _("Learn typo corrections after backspace"), true};                    \
+    Option<bool> tapToRevert{                                                  \
+        this, "TapToRevert",                                                   \
+        _("Revert committed word to pinyin on BackSpace"), false};
 #else
 #define MIO_ADAPTIVE_LEARNING_OPTIONS
 #endif
@@ -600,7 +603,10 @@ public:
     void setActiveAppPackage(const std::string &pkgName);
     void setInputRole(int role);
     void setTouchPosture(int posture);
-    void setTapToRevertEnabled(bool enabled) { tapToRevertEnabled_ = enabled; }
+    void setTapToRevertEnabled(bool enabled) {
+        tapToRevertOverride_ = enabled;
+        tapToRevertEnabled_ = enabled;
+    }
     void primeEphemeralEntities(const std::vector<std::string> &words,
                                 float boost, int ttlSec);
     void recordEditorReplacement(const std::string &before,
@@ -724,7 +730,8 @@ private:
     PinyinEngineConfig pyConfig_;
     std::unique_ptr<libime::PinyinIME> ime_;
 #ifdef MIO_ENABLE_SMART_LEARNING
-    bool tapToRevertEnabled_ = true;
+    bool tapToRevertEnabled_ = false;
+    std::optional<bool> tapToRevertOverride_;
     bool pendingClearAllLearning_ = false;
     bool pendingRevertedCommit_ = false;
     std::vector<std::string> pendingForgottenWords_;
